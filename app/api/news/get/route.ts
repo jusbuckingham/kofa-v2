@@ -39,12 +39,24 @@ export async function GET(req: NextRequest) {
       ? Math.max(parsedPage, 0) * limit
       : 0;
 
+  // Optional provider-style params for consistency with /api/news/fetch
+  const countryParam = (searchParams.get("country") || "").toLowerCase() || null; // e.g., "us"
+  const pagesParam = searchParams.get("pages");
+  const pages = Number.isFinite(Number(pagesParam)) ? Math.max(1, Math.min(5, Number(pagesParam))) : null;
+  const sizeParam = searchParams.get("size");
+  const size = Number.isFinite(Number(sizeParam)) ? Math.max(1, Math.min(50, Number(sizeParam))) : null;
+
   // Optional filters: source list, free-text query, date range, and sort
   const sourceParam = searchParams.get("source"); // e.g. "BBC,NYTimes"
   const q           = searchParams.get("q")?.trim() || ""; // free-text
   const fromStr     = searchParams.get("from");     // ISO date string
   const toStr       = searchParams.get("to");       // ISO date string
   const sortParam = (searchParams.get("sort") || "-publishedAt").trim(); // "-publishedAt" | "publishedAt"
+
+  // Optional opinionated presets:
+  // - preset=top    -> restrict domains to major outlets
+  // - preset=black  -> restrict to Black-focused outlets OR major outlets w/ Black-related keywords
+  const presetParam = (searchParams.get("preset") || "").toLowerCase();
 
   // Helper to derive a domain from a URL
   const toDomain = (u: string | undefined): string | null => {
@@ -60,8 +72,66 @@ export async function GET(req: NextRequest) {
   // Build MongoDB filter
   const filter: Filter<Document> = {};
 
+  // Domain allowlists
+  const MAJOR_OUTLETS = [
+    "nytimes.com",
+    "washingtonpost.com",
+    "wsj.com",
+    "reuters.com",
+    "apnews.com",
+    "bloomberg.com",
+    "bbc.com",
+    "theguardian.com",
+    "latimes.com",
+    "npr.org",
+    "abcnews.go.com",
+    "cbsnews.com",
+    "nbcnews.com",
+    "usatoday.com",
+    "financialtimes.com",
+  ];
+
+  const BLACK_OUTLETS = [
+    "theroot.com",
+    "thegrio.com",
+    "essence.com",
+    "blackenterprise.com",
+    "blavity.com",
+    "newsone.com",
+    "afro.com",
+    "andscape.com", // formerly The Undefeated
+    "theafricanamericannews.com",
+  ];
+
+  // Keywords to catch Black-related coverage on major outlets
+  const BLACK_KEYWORDS = [
+    "black",
+    "african american",
+    "african-american",
+    "race",
+    "racial",
+    "civil rights",
+    "hbcus",
+    "hbcu",
+    "naacp",
+    "juneteenth",
+    "black lives matter",
+    "police shooting",
+    "racial justice",
+    "systemic racism",
+    "mass incarceration",
+  ];
+
   // Optional: explicit domain filter (e.g. domain=bbc.co.uk,nytimes.com)
   const domainParam = searchParams.get("domain");
+
+  let presetDomains: string[] = [];
+  if (presetParam === "top") {
+    presetDomains = MAJOR_OUTLETS;
+  } else if (presetParam === "black") {
+    // Include both explicitly Black outlets and major outlets
+    presetDomains = [...new Set([...BLACK_OUTLETS, ...MAJOR_OUTLETS])];
+  }
 
   if (sourceParam) {
     const list = sourceParam
@@ -71,22 +141,20 @@ export async function GET(req: NextRequest) {
     if (list.length) filter.source = { $in: list };
   }
 
-  if (domainParam) {
-    const domains = domainParam
-      .split(",")
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean);
-    if (domains.length) {
-      const existingOr = (filter as Document).$or as Document[] | undefined;
-      const domainRegexes = domains.map(
-        (d) => new RegExp(d.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i")
-      );
-      const orArr: Document[] = [
-        { source: { $in: domains } } as Document,
-        { url: { $in: domainRegexes } } as Document,
-      ];
-      (filter as Document).$or = [...(existingOr ?? []), ...orArr];
-    }
+  const resolvedDomainList = (domainParam
+    ? domainParam.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)
+    : presetDomains);
+
+  if (resolvedDomainList.length) {
+    const existingOr = (filter as Document).$or as Document[] | undefined;
+    const domainRegexes = resolvedDomainList.map(
+      (d) => new RegExp(d.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i")
+    );
+    const orArr: Document[] = [
+      { source: { $in: resolvedDomainList } } as Document,
+      { url: { $in: domainRegexes } } as Document,
+    ];
+    (filter as Document).$or = [...(existingOr ?? []), ...orArr];
   }
 
   if (fromStr || toStr) {
@@ -114,6 +182,21 @@ export async function GET(req: NextRequest) {
       { oneLiner: rx },
       { colorNote: rx },
       { bullets: { $elemMatch: { $regex: rx } } },
+    ];
+    if ((filter as Document).$or && Array.isArray((filter as Document).$or)) {
+      (filter as Document).$or = [...(filter as Document).$or as Document[], ...orArr];
+    } else {
+      (filter as Document).$or = orArr;
+    }
+  }
+
+  if (!q && presetParam === "black") {
+    const keywordRegexes = BLACK_KEYWORDS.map((kw) => new RegExp(kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"));
+    const orArr: Document[] = [
+      { title: { $in: keywordRegexes } },
+      { oneLiner: { $in: keywordRegexes } },
+      { colorNote: { $in: keywordRegexes } },
+      { bullets: { $elemMatch: { $in: keywordRegexes } } },
     ];
     if ((filter as Document).$or && Array.isArray((filter as Document).$or)) {
       (filter as Document).$or = [...(filter as Document).$or as Document[], ...orArr];
@@ -317,6 +400,11 @@ export async function GET(req: NextRequest) {
       from: fromStr || null,
       to: toStr || null,
       sort: sortParam,
+      preset: presetParam || null,
+      country: countryParam,
+      page: Number.isFinite(parsedPage) ? Math.max(parsedPage, 0) : null,
+      pages,
+      size,
     },
     meta,
     quota: quotaInfo,

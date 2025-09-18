@@ -1,7 +1,10 @@
 "use client";
 import React, { useEffect, useRef, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import type { SummaryItem } from "../types";
 import StoryCard from "./StoryCard";
+
+type Preset = 'top' | 'black';
 
 interface NewsTickerProps {
   initialSummaries?: SummaryItem[];
@@ -28,6 +31,13 @@ const sortByPublishedDesc = <T extends { publishedAt?: string | Date }>(arr: T[]
   [...arr].sort((a, b) => parseDate(b.publishedAt).getTime() - parseDate(a.publishedAt).getTime());
 
 export default function NewsTicker({ initialSummaries = [] }: NewsTickerProps): JSX.Element {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const initialPresetParam = (searchParams.get('preset') || '').toLowerCase();
+  const initialPreset: Preset = initialPresetParam === 'black' ? 'black' : 'top';
+  const [preset, setPreset] = useState<Preset>(initialPreset);
+
   const [summaries, setSummaries] = useState<SummaryItem[]>(initialSummaries);
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(false);
@@ -74,7 +84,14 @@ export default function NewsTicker({ initialSummaries = [] }: NewsTickerProps): 
     setError(null);
     const ac = new AbortController();
     try {
-      const res = await fetch(`/api/news/get?page=${page + 1}`, { cache: 'no-store', signal: ac.signal });
+      const sp = new URLSearchParams({ page: String(page + 1), preset });
+      const country = searchParams.get('country');
+      const pages = searchParams.get('pages');
+      const size = searchParams.get('size');
+      if (country) sp.set('country', country);
+      if (pages) sp.set('pages', pages);
+      if (size) sp.set('size', size);
+      const res = await fetch(`/api/news/get?${sp.toString()}`, { cache: 'no-store', signal: ac.signal });
       if (!res.ok) throw new Error(`Error ${res.status}`);
       // New API shape: { ok, stories: SummaryItem[], total }
       const json = (await res.json()) as unknown;
@@ -144,7 +161,16 @@ export default function NewsTicker({ initialSummaries = [] }: NewsTickerProps): 
           if (inFlightRef.current) return;
           inFlightRef.current = true;
           setLoading(true);
-          const r0 = await fetch('/api/news/get?page=1', { cache: 'no-store', signal: ac.signal });
+          const sp0 = new URLSearchParams({ page: '1', preset });
+          {
+            const country = searchParams.get('country');
+            const pages = searchParams.get('pages');
+            const size = searchParams.get('size');
+            if (country) sp0.set('country', country);
+            if (pages) sp0.set('pages', pages);
+            if (size) sp0.set('size', size);
+          }
+          const r0 = await fetch(`/api/news/get?${sp0.toString()}`, { cache: 'no-store', signal: ac.signal });
           if (r0.ok) {
             const j0 = (await r0.json()) as unknown;
             const data0 = Array.isArray((j0 as NewsResponse)?.stories)
@@ -165,10 +191,105 @@ export default function NewsTicker({ initialSummaries = [] }: NewsTickerProps): 
       }
     })();
     return () => { cancelled = true; ac.abort(); };
+  }, [preset, searchParams]);
+
+  useEffect(() => {
+    const sp = new URLSearchParams(searchParams?.toString());
+    if (sp.get('preset') !== preset) {
+      sp.set('preset', preset);
+      router.replace(`${pathname}?${sp.toString()}`, { scroll: false });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    // Sync URL param
+    const sp = new URLSearchParams(searchParams?.toString());
+    if (sp.get('preset') !== preset) {
+      sp.set('preset', preset);
+      router.replace(`${pathname}?${sp.toString()}`, { scroll: false });
+    }
+    // Reset state and fetch from page 1 whenever preset changes
+    setSummaries([]);
+    setPage(0);
+    setHasMore(true);
+    setError(null);
+    // Kick off the first page
+    (async () => {
+      try {
+        if (inFlightRef.current) return;
+        inFlightRef.current = true;
+        setLoading(true);
+        const sp = new URLSearchParams({ page: '1', preset });
+        {
+          const country = searchParams.get('country');
+          const pages = searchParams.get('pages');
+          const size = searchParams.get('size');
+          if (country) sp.set('country', country);
+          if (pages) sp.set('pages', pages);
+          if (size) sp.set('size', size);
+        }
+        const res = await fetch(`/api/news/get?${sp.toString()}`, { cache: 'no-store' });
+        if (res.ok) {
+          const j = (await res.json()) as unknown;
+          const data = Array.isArray((j as NewsResponse)?.stories) ? (j as NewsResponse).stories : [];
+          const ordered = sortByPublishedDesc(data);
+          setSummaries(ordered);
+          setHasMore(data.length > 0);
+          setPage(1);
+        } else {
+          setError(`Error ${res.status}`);
+          showToast(`Error ${res.status}`);
+        }
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        setError(msg);
+        showToast(msg);
+      } finally {
+        inFlightRef.current = false;
+        setLoading(false);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preset]);
+
+  useEffect(() => {
+    const urlPreset = (searchParams.get('preset') || '').toLowerCase() as Preset | '';
+    const parsed: Preset = urlPreset === 'black' ? 'black' : 'top';
+    if (parsed !== preset) setPreset(parsed);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
 
   return (
     <>
+      {/* Preset switcher */}
+      <div className="mb-4 flex items-center justify-between">
+        <div className="inline-flex rounded-lg border border-neutral-200 bg-white p-1 shadow-sm">
+          <button
+            type="button"
+            onClick={() => setPreset('top')}
+            aria-pressed={preset === 'top'}
+            className={`px-3 py-1.5 text-sm font-medium rounded-md transition ${
+              preset === 'top' ? 'bg-neutral-900 text-white' : 'text-neutral-700 hover:bg-neutral-50'
+            }`}
+          >
+            Top news
+          </button>
+          <button
+            type="button"
+            onClick={() => setPreset('black')}
+            aria-pressed={preset === 'black'}
+            className={`ml-1 px-3 py-1.5 text-sm font-medium rounded-md transition ${
+              preset === 'black' ? 'bg-neutral-900 text-white' : 'text-neutral-700 hover:bg-neutral-50'
+            }`}
+          >
+            Black-focused
+          </button>
+        </div>
+        <span className="text-xs text-neutral-500">
+          Showing: <strong>{preset === 'top' ? 'Major outlets' : 'Black outlets + major coverage'}</strong>
+        </span>
+      </div>
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
         {summaries.map((s, i) => {
           const key = (s.id ?? s.url ?? `summary-${i}`).toString();

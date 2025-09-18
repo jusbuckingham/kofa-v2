@@ -35,8 +35,10 @@ function StoryImage({ src, alt }: StoryImageProps) {
         src={src}
         alt={alt}
         fill
+        sizes="(max-width: 768px) 100vw, 384px"
         className="object-cover"
         unoptimized
+        loading="lazy"
       />
     </div>
   );
@@ -68,7 +70,7 @@ export default function StoryCard({ summary, isSaved, onSaved, locked }: StoryCa
 
   if (!story) return null;
 
-  const isLocked = typeof locked === 'boolean' ? locked : (isSummaryItem(story) ? Boolean(story.locked) : false);
+  const isLocked = locked ?? (isSummaryItem(story) && Boolean(story.locked));
 
   const publishedISO = (
     ("publishedAt" in story && story.publishedAt)
@@ -137,19 +139,38 @@ export default function StoryCard({ summary, isSaved, onSaved, locked }: StoryCa
   return (
     <article
       aria-labelledby={titleId}
-      className="relative w-full max-w-md p-5 border border-gray-200/70 dark:border-zinc-800/70 rounded-2xl shadow-sm bg-white/80 dark:bg-zinc-900/60 backdrop-blur transition hover:shadow-md hover:-translate-y-0.5 hover:bg-white/90 focus-within:ring-2 ring-blue-500/70 fade-in"
+      className="relative group w-full max-w-md p-5 border border-gray-200/70 dark:border-zinc-800/70 rounded-2xl shadow-sm bg-white/80 dark:bg-zinc-900/60 backdrop-blur transition hover:shadow-md hover:-translate-y-0.5 hover:bg-white/90 focus-within:ring-2 ring-blue-500/70 fade-in"
       role="group"
     >
-      <h2
-        id={titleId}
-        className="text-xl md:text-2xl font-semibold tracking-tight leading-tight mb-2 text-gray-900 dark:text-gray-100"
-      >
-        {story.title}
-      </h2>
 
-      {story.imageUrl && (
-        <StoryImage src={story.imageUrl} alt={story.title} />
-      )}
+      <div className="relative">
+        {"url" in story && story.url ? (
+          <a
+            href={story.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={`Open story: ${story.title}`}
+            className="absolute inset-0 z-10"
+          />
+        ) : null}
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 rounded-lg transition-colors duration-200 ease-out bg-transparent group-hover:bg-neutral-50/60 dark:group-hover:bg-white/5 z-[5]"
+        />
+        <h2
+          id={titleId}
+          className="text-xl md:text-2xl font-semibold tracking-tight leading-tight mb-2 text-gray-900 dark:text-gray-100 visited:text-neutral-500"
+        >
+          {"url" in story && story.url ? (
+            <span className="group-hover:underline decoration-2 underline-offset-2">{story.title}</span>
+          ) : (
+            story.title
+          )}
+        </h2>
+        {story.imageUrl && (
+          <StoryImage src={story.imageUrl} alt={story.title} />
+        )}
+      </div>
 
       {( ("url" in story && story.url) || ("publishedAt" in story && story.publishedAt)) && (
         <div className="mb-3 -mt-1 text-xs text-gray-600 dark:text-gray-400 flex items-center gap-2">
@@ -162,7 +183,15 @@ export default function StoryCard({ summary, isSaved, onSaved, locked }: StoryCa
             <span aria-hidden="true">•</span>
           ) : null}
           {"url" in story && story.url ? (
-            <span>{hostFromUrl(story.url)}</span>
+            <a
+              href={story.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:underline"
+              aria-label={`Open original story on ${hostFromUrl(story.url)}`}
+            >
+              {hostFromUrl(story.url)}
+            </a>
           ) : null}
         </div>
       )}
@@ -187,7 +216,7 @@ export default function StoryCard({ summary, isSaved, onSaved, locked }: StoryCa
             </ul>
           </div>
           <div className="mb-2" />
-          <div className="mt-3 flex items-center gap-3">
+          <div className="mt-3 flex items-center gap-3 relative z-20">
             <button
               type="button"
               onClick={handleToggleSave}
@@ -199,7 +228,7 @@ export default function StoryCard({ summary, isSaved, onSaved, locked }: StoryCa
               aria-label={saved ? "Unsave this story" : "Save this story"}
               aria-pressed={saved}
             >
-              <FiBookmark className={`w-4 h-4 ${saved ? "animate-pulse" : ""}`} />
+              <FiBookmark className={`w-4 h-4 ${saved ? "motion-safe:animate-pulse" : ""}`} />
               {saved ? "Saved" : "Save"}
             </button>
 
@@ -223,11 +252,11 @@ export default function StoryCard({ summary, isSaved, onSaved, locked }: StoryCa
 
       {isLocked && (
         <>
-          <div className="absolute inset-0 bg-gradient-to-b from-transparent to-black/5 pointer-events-none rounded-2xl" />
-          <div className="absolute inset-x-0 bottom-0 p-3">
+          <div className="absolute inset-0 bg-gradient-to-b from-transparent to-black/5 pointer-events-none rounded-2xl z-30" />
+          <div className="absolute inset-x-0 bottom-0 p-3 z-30">
             <div className="rounded-md bg-white/90 dark:bg-zinc-900/80 backdrop-blur border text-center py-2">
               <span className="mr-2 text-sm">Upgrade to see all summaries</span>
-              <Link href="/pricing" className="inline-block rounded border px-3 py-1 text-sm">Go Pro</Link>
+              <Link href="/pricing" prefetch={false} className="inline-block rounded border px-3 py-1 text-sm">Go Pro</Link>
             </div>
           </div>
         </>

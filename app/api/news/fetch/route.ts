@@ -40,6 +40,20 @@ type FetchResult = {
   };
 };
 
+type FetchOptions = {
+  preset?: string;
+  domainAllowlist?: string[];
+  blackKeywords?: string[];
+  country?: string;
+  page?: number;   // 1-based
+  pages?: number;  // aggregation count
+  size?: number;   // per-page size
+  envHints?: {
+    NEWS_DOMAIN_ALLOWLIST?: string;
+    NEWS_BLACK_KEYWORDS?: string;
+  };
+};
+
 export async function GET(request: Request) {
   const secret = process.env.CRON_SECRET;
   const authHeader = request.headers.get("Authorization")?.split(" ")[1];
@@ -54,6 +68,12 @@ export async function GET(request: Request) {
   const urlObj = new URL(request.url);
   const sp = urlObj.searchParams;
   const allowPublicDryRun = process.env.ALLOW_FETCH_DRYRUN_PUBLIC === "1";
+
+  // Optional ingestion presets
+  // ?preset=top    -> restrict fetch to major outlets
+  // ?preset=black  -> restrict to Black-focused outlets + major outlets, with Black-related keyword hints
+  const presetParam = (sp.get("preset") || "").toLowerCase();
+
   if (
     !isDev &&
     !vercelCronHeader &&
@@ -72,8 +92,99 @@ export async function GET(request: Request) {
     const limitParam = sp.get("limit");
     const limit = limitParam ? Math.max(1, Math.min(1000, Number(limitParam))) : undefined;
 
-    // Delegate ingestion to shared pipeline (handles RSS with UA, relax flags, insertion & summaries)
-    const result = await fetchNewsFromSource();
+    // Optional provider tuning params
+    const countryParam = (sp.get("country") || "").toLowerCase() || undefined; // e.g., "us"
+    const pageParam = sp.get("page");
+    const page = pageParam ? Math.max(1, Number(pageParam)) : undefined;       // 1-based
+    const pagesParam = sp.get("pages");
+    const pages = pagesParam ? Math.max(1, Math.min(5, Number(pagesParam))) : undefined; // cap to provider-safe 5
+    const sizeParam = sp.get("size");
+    const size = sizeParam ? Math.max(1, Math.min(50, Number(sizeParam))) : undefined;    // provider-safe cap
+
+    // Domain allowlists for ingestion hints
+    const MAJOR_OUTLETS = [
+      "nytimes.com",
+      "washingtonpost.com",
+      "wsj.com",
+      "reuters.com",
+      "apnews.com",
+      "bloomberg.com",
+      "bbc.com",
+      "theguardian.com",
+      "latimes.com",
+      "npr.org",
+      "abcnews.go.com",
+      "cbsnews.com",
+      "nbcnews.com",
+      "usatoday.com",
+      "financialtimes.com",
+    ];
+    const BLACK_OUTLETS = [
+      "theroot.com",
+      "thegrio.com",
+      "essence.com",
+      "blackenterprise.com",
+      "blavity.com",
+      "newsone.com",
+      "afro.com",
+      "andscape.com",
+      "theafricanamericannews.com",
+    ];
+    const BLACK_KEYWORDS = [
+      "black",
+      "african american",
+      "african-american",
+      "race",
+      "racial",
+      "civil rights",
+      "hbcus",
+      "hbcu",
+      "naacp",
+      "juneteenth",
+      "black lives matter",
+      "police shooting",
+      "racial justice",
+      "systemic racism",
+      "mass incarceration",
+    ];
+
+    let resolvedDomains: string[] = [];
+    if (presetParam === "top") {
+      resolvedDomains = MAJOR_OUTLETS;
+    } else if (presetParam === "black") {
+      resolvedDomains = [...new Set([...BLACK_OUTLETS, ...MAJOR_OUTLETS])];
+    }
+
+    // Best-effort: expose hints to downstream ingestion via env and options
+    const domainCSV = resolvedDomains.join(",");
+    if (domainCSV) {
+      process.env.NEWS_DOMAIN_ALLOWLIST = domainCSV;
+    }
+    if (presetParam === "black") {
+      process.env.NEWS_BLACK_KEYWORDS = BLACK_KEYWORDS.join(",");
+    }
+
+    let result: unknown;
+    try {
+      // Attempt to pass structured options; lib may ignore if unsupported
+      result = await (fetchNewsFromSource as unknown as (opts?: FetchOptions) => Promise<FetchResult | unknown>)({
+        preset: presetParam || undefined,
+        domainAllowlist: resolvedDomains.length ? resolvedDomains : undefined,
+        blackKeywords: presetParam === "black" ? BLACK_KEYWORDS : undefined,
+        country: countryParam,
+        page,
+        pages,
+        size,
+        // Hint flags for libs that read env/config
+        envHints: {
+          NEWS_DOMAIN_ALLOWLIST: process.env.NEWS_DOMAIN_ALLOWLIST,
+          NEWS_BLACK_KEYWORDS: process.env.NEWS_BLACK_KEYWORDS,
+        },
+      });
+    } catch {
+      // Fallback to legacy signature
+      result = await fetchNewsFromSource();
+    }
     // Expected to include: { inserted, stories, debug? }
     const { inserted = 0, stories = [], debug: metaDebug } = result as FetchResult;
 
@@ -98,12 +209,29 @@ export async function GET(request: Request) {
         count: sliced.length,
         totalFetched: Array.isArray(stories) ? stories.length : 0,
         affected,
+        filters: {
+          preset: presetParam || null,
+          limit: typeof limit === "number" ? limit : null,
+          country: countryParam || null,
+          page: typeof page === "number" ? page : null,
+          pages: typeof pages === "number" ? pages : null,
+          size: typeof size === "number" ? size : null,
+        },
         meta: includeMeta
           ? {
               debug: metaDebug,
               ordering: {
                 applied: "publishedAt(desc) | createdAt(desc) (fallback)",
                 sample: preview,
+              },
+              hints: {
+                preset: presetParam || null,
+                domainAllowlist: resolvedDomains,
+                blackKeywords: presetParam === "black" ? BLACK_KEYWORDS : undefined,
+                country: countryParam || (presetParam === "top" ? "us" : undefined),
+                page: typeof page === "number" ? page : undefined,
+                pages: typeof pages === "number" ? pages : undefined,
+                size: typeof size === "number" ? size : undefined,
               },
             }
           : undefined,

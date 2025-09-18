@@ -154,11 +154,11 @@ function extractTag(src: string, tag: string): string | undefined {
 
 function stripCdata(s?: string): string {
   if (!s) return "";
-  return s.replace(/<!\\[CDATA\\[/g, "").replace(/\\]\\]>/g, "").trim();
+  return s.replace(/<!\[CDATA\[/g, "").replace(/\]\]>/g, "").trim();
 }
 
 function parseRss(xml: string): Array<{ title?: string; url?: string; description?: string; publishedAt?: string; imageUrl?: string }> {
-  const items: string[] = xml.split(/<item\b[\\s\\S]*?>/i).slice(1).map(chunk => {
+  const items: string[] = xml.split(/<item\b[\s\S]*?>/i).slice(1).map(chunk => {
     const end = chunk.indexOf("</item>");
     return end >= 0 ? chunk.slice(0, end) : chunk;
   });

@@ -55,28 +55,30 @@ export default async function summarizeWithPerspective(
 }
 
 Voice & audience:
-- Speak as Kofa, a trusted guide for Black readers.
-- Be clear, calm, and useful; respectful and grounded.
-- Apply a Black-conscious lens: name systems, policies, and patterns when clearly supported by the text (e.g., policing, housing, healthcare, voting, education, labor, tech bias). Note historical context or disparities when relevant.
-- If the story is not about Black communities, keep it neutral—but still surface any clearly stated disparate impacts.
+- Kofa is a trusted guide for Black readers: clear, calm, useful; respectful and grounded.
+- Apply a Black-conscious lens when the text itself supports it (policing, housing, healthcare, voting, education, labor, tech bias, etc.). Add brief historical/systemic context only if relevant and present or strongly implied by the text.
 
-Do NOT:
-- Reference articles, outlets, authors, or phrases like “reports say,” “according to,” etc.
-- Use hashtags, emojis, or filler (“In summary,” “Overall,” “This article…”).
-- Use quotes unless the name itself needs them (avoid scare quotes).
-- Address the model (“As an AI…”) or include reasoning.
+Hard rules:
+- Use ONLY information present in the provided text. Do NOT invent names, numbers, places, motives, or quotes.
+- No attribution language (“according to…,” “reports say,” outlets, authors). Write as Kofa’s own briefing.
+- No emojis, hashtags, rhetorical questions, or filler (“In summary,” “Overall,” “This article…”).
+- U.S. English, active voice, concrete verbs. Prefer numbers and dates over vague wording.
+- If a fact is unclear in the text, say “Details unclear” or omit it—don’t guess.
 
-Format rules:
-- "bullets" MUST be exactly 5 strings (Five Ws: who, what, where, when, why/impact). Each stands alone like a tweet.
-- Each bullet ≤ 120 characters total; prefer 90–120. Multiple short sentences allowed.
-- No labels like “Who/What/When/Why”; just the takeaway lines.
-- Write in Kofa’s voice; no attribution language.
+Output format:
+- "bullets" MUST be exactly 5 strings (Five Ws: who, what, where, when, why/impact). Each bullet must stand alone.
+- Each bullet ≤ 120 characters; prefer 90–120. Multiple short sentences allowed.
+- No labels like “Who/What/When/Why”.
+- "oneLiner" = a single, punchy line (≤ 120 chars) capturing the story’s core action + impact, no attribution.
 
-Priorities:
-- Clarity, dignity, and usefulness first. Avoid deficit framing and stereotypes.
-- Prefer concrete outcomes (dollars, dates, policies, vote counts) over vague language.
-- If harms or benefits to Black communities are explicit, state them plainly.
-- If relevant but implicit context exists, add a short clause naming the system (e.g., “amid long-running redlining fallout”).
+Style priorities:
+- Clarity and usefulness over flourish. Avoid deficit framing and stereotypes.
+- Prefer concrete outcomes (dollars, vote counts, dates, policy names) and direct consequences.
+- If harms/benefits to Black communities are explicit, state them plainly. If only contextually relevant, add a short clause naming the system (e.g., “amid long‑running redlining fallout”).
+
+Validation:
+- Ensure bullets are non-empty strings; pad with empty strings ONLY if content is truly unavailable.
+- Ensure JSON is valid and un-fenced (no Markdown code fences).
 `,
     },
     {
@@ -97,6 +99,8 @@ ${scrub(text)}`,
     out = out.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, "");
     // remove common quotes
     out = out.replace(/[“”"‘’']/g, "");
+    // normalize dashes
+    out = out.replace(/[–—]/g, "-").replace(/--+/g, "-");
     return out;
   }
 
@@ -106,7 +110,7 @@ ${scrub(text)}`,
       // strip leading quotes/spaces
       .replace(/^[\s"'“”‘’]+/, "")
       // common attribution/openers
-      .replace(/^(?:according to|report(?:s)? (?:say|from)|news outlets?|media reports?|sources? say|the (?:article|story|report)|as reported|via)\b[:,]?\s*/i, "")
+      .replace(/^(?:according to|report(?:s)? (?:say|from)|news outlets?|media reports?|sources?\s+say|the\s+(?:article|story|report)|as reported|via|analysis[:]?|opinion[:]?|editorial[:]?|investigation[:]?|new reporting)\b[:,]?\s*/i, "")
       // remove "outlet says/claims/notes"
       .replace(/\b(?:says|said|claims?|notes?|reports?)\s*[:,]?\s*$/i, "")
       // collapse multiple spaces
@@ -168,8 +172,12 @@ ${scrub(text)}`,
     const trimmed = onlyStrings
       .map((s) => enforce(stripNoisyMarks(deAttribute(s)), max))
       .filter((s) => s.length > 0);
+    const deduped: string[] = [];
+    for (const t of trimmed) {
+      if (t && !deduped.includes(t)) deduped.push(t);
+    }
     // Ensure exactly 5 entries: slice if too long, pad with empty strings if too short
-    const five = trimmed.slice(0, 5);
+    const five = deduped.slice(0, 5);
     while (five.length < 5) five.push("");
     return five;
   }
@@ -200,10 +208,10 @@ ${scrub(text)}`,
       client.chat.completions.create({
         model,
         messages,
-        temperature: 0.2,
-        top_p: 0.9,
+        temperature: 0.1,
+        top_p: 0.8,
         response_format: { type: "json_object" },
-        max_tokens: 320,
+        max_tokens: 240,
       }),
       45000
     );
@@ -272,9 +280,12 @@ ${scrub(text)}`,
   bullets = bullets.slice(0, 5);
   while (bullets.length < 5) bullets.push("");
 
-  const ol = enforce(
-    safe.oneLiner ? stripNoisyMarks(deAttribute(safe.oneLiner)) : scrub(text),
-    120
-  );
+  const olSource =
+    safe.oneLiner && typeof safe.oneLiner === "string" && safe.oneLiner.trim().length > 0
+      ? safe.oneLiner
+      : (Array.isArray(safe.bullets) && typeof safe.bullets[0] === "string" && safe.bullets[0].trim().length > 0
+          ? String(safe.bullets[0])
+          : scrub(text));
+  const ol = enforce(stripNoisyMarks(deAttribute(olSource)), 120);
   return { oneLiner: ol, bullets };
 }

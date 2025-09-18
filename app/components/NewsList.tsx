@@ -1,10 +1,13 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSession } from 'next-auth/react';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import StoryCard from './StoryCard';
 import SkeletonCard from './SkeletonCard';
 import type { SummaryItem } from '../types';
+
+type Preset = 'top' | 'black';
 
 type GetResponse = {
   ok: boolean;
@@ -31,14 +34,21 @@ export default function NewsList() {
   const [lastReqOffset, setLastReqOffset] = useState<number>(0);
   const abortControllerRef = useRef<AbortController | null>(null);
 
-  // fetch page
-  const fetchPage = async (nextOffset: number): Promise<void> => {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const initialPresetParam = (searchParams.get('preset') || '').toLowerCase();
+  const initialPreset: Preset = initialPresetParam === 'black' ? 'black' : 'top';
+  const [preset, setPreset] = useState<Preset>(initialPreset);
+
+  // fetch page (memoized to satisfy exhaustive-deps)
+  const fetchPage = useCallback(async (nextOffset: number): Promise<void> => {
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
     const controller = new AbortController();
     abortControllerRef.current = controller;
-
+  
     setLastReqOffset(nextOffset);
     setLoading(true);
     setError(null);
@@ -47,7 +57,14 @@ export default function NewsList() {
         limit: String(PAGE_SIZE),
         offset: String(nextOffset),
         sort: '-publishedAt',
+        preset,
       });
+      const country = searchParams.get('country');
+      const pages = searchParams.get('pages');
+      const size = searchParams.get('size');
+      if (country) params.set('country', country);
+      if (pages) params.set('pages', pages);
+      if (size) params.set('size', size);
       const res = await fetch(`/api/news/get?${params.toString()}`, {
         method: 'GET',
         cache: 'no-store',
@@ -76,7 +93,7 @@ export default function NewsList() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [preset, searchParams]);
 
   // initial load
   useEffect(() => {
@@ -88,7 +105,40 @@ export default function NewsList() {
         abortControllerRef.current.abort();
       }
     };
+  }, [fetchPage]);
+
+  useEffect(() => {
+    // Ensure URL reflects current preset on first render
+    const sp = new URLSearchParams(searchParams?.toString());
+    if (sp.get('preset') !== preset) {
+      sp.set('preset', preset);
+      router.replace(`${pathname}?${sp.toString()}`, { scroll: false });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    // Sync URL param when preset changes
+    const sp = new URLSearchParams(searchParams?.toString());
+    if (sp.get('preset') !== preset) {
+      sp.set('preset', preset);
+      router.replace(`${pathname}?${sp.toString()}`, { scroll: false });
+    }
+    // Reset list and refetch from the first page
+    setItems([]);
+    setOffset(0);
+    setHasMore(true);
+    setError(null);
+    fetchPage(0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preset, fetchPage]);
+
+  useEffect(() => {
+    const urlPreset = (searchParams.get('preset') || '').toLowerCase() as Preset | '';
+    const parsed: Preset = urlPreset === 'black' ? 'black' : 'top';
+    if (parsed !== preset) setPreset(parsed);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
 
   // how many can be shown without blur
   const visibleFreeCount: number = useMemo(() => (isPro ? Number.POSITIVE_INFINITY : FREE_VISIBLE_LIMIT), [isPro]);
@@ -126,6 +176,39 @@ export default function NewsList() {
         </div>
       )}
 
+      {/* Preset switcher */}
+      <div className="mb-4 flex items-center justify-between">
+        <div className="inline-flex rounded-lg border border-neutral-200 bg-white p-1 shadow-sm">
+          <button
+            type="button"
+            onClick={() => setPreset('top')}
+            aria-pressed={preset === 'top'}
+            className={`px-3 py-1.5 text-sm font-medium rounded-md transition ${
+              preset === 'top'
+                ? 'bg-neutral-900 text-white'
+                : 'text-neutral-700 hover:bg-neutral-50'
+            }`}
+          >
+            Top news
+          </button>
+          <button
+            type="button"
+            onClick={() => setPreset('black')}
+            aria-pressed={preset === 'black'}
+            className={`ml-1 px-3 py-1.5 text-sm font-medium rounded-md transition ${
+              preset === 'black'
+                ? 'bg-neutral-900 text-white'
+                : 'text-neutral-700 hover:bg-neutral-50'
+            }`}
+          >
+            Black-focused
+          </button>
+        </div>
+        <span className="text-xs text-neutral-500">
+          Showing: <strong>{preset === 'top' ? 'Major outlets' : 'Black outlets + major coverage'}</strong>
+        </span>
+      </div>
+
       {/* List */}
       <ul className="space-y-6">
         {items.map((summary, idx) => {
@@ -141,7 +224,7 @@ export default function NewsList() {
         {loading &&
           Array.from({ length: PAGE_SIZE }).map((_, i) => (
             <li key={`skeleton-${i}`}>
-              <SkeletonCard />
+              <SkeletonCard tone="brand" />
             </li>
           ))}
       </ul>
